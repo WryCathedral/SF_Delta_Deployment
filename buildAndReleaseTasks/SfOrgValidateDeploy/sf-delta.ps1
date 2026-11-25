@@ -553,18 +553,10 @@ function Connect-SfOrg {
     Write-StepBanner 'Org authenticated.'
 }
 
-function Resolve-IgnoreFileArg {
-    param([string]$SourcesRoot, [string]$IgnoreFileInput)
-    $candidate = $IgnoreFileInput
-    if ([string]::IsNullOrWhiteSpace($candidate)) {
-        $default1 = Join-Path $SourcesRoot 'ignorefile'
-        if (Test-Path -LiteralPath $default1) { return $default1 }
-        $default2 = Join-Path $SourcesRoot '.sgdignore'
-        if (Test-Path -LiteralPath $default2) { return $default2 }
-        return $null
-    }
-    $p = if ([IO.Path]::IsPathRooted($candidate)) { $candidate } else { Join-Path $SourcesRoot $candidate }
-    if (Test-Path -LiteralPath $p) { return $p }
+function Resolve-ForceIgnoreFile {
+    param([string]$SourcesRoot)
+    $candidate = Join-Path $SourcesRoot '.forceignore'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
     return $null
 }
 
@@ -573,7 +565,7 @@ function Invoke-SgdDelta {
         [string]$SourcesRoot,
         [string]$FromRef,
         [string]$ToRef,
-        [string]$IgnoreFile
+        [string]$ForceIgnoreFile
     )
     Write-Host "##[section]sfdx-git-delta ($FromRef .. $ToRef)"
     Set-Location $SourcesRoot
@@ -585,8 +577,12 @@ function Invoke-SgdDelta {
         '--ignore-destructive', 'ignoredestructive',
         '--include-destructive', 'includedestructive'
     )
-    if ($IgnoreFile) {
-        $args += @('--ignore-file', $IgnoreFile)
+    if ($ForceIgnoreFile) {
+        Write-Host "Excluding paths listed in $ForceIgnoreFile"
+        $args += @('--ignore-file', $ForceIgnoreFile)
+    }
+    else {
+        Write-Host '##[warning]No .forceignore found in the repository root. The delta includes every changed metadata file.'
     }
     Invoke-Checked -Exe 'sf' -Arguments $args -DisplayName 'sf sgd source delta'
     if (-not (Test-Path (Join-Path $SourcesRoot 'package/package.xml'))) {
@@ -827,6 +823,78 @@ function Get-SpecifiedTestNames {
             ForEach-Object { $_.Trim() } |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     )
+}
+
+function Get-TestTriggerMetadataTypes {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return @() }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($part in ($Raw -split '[,;\r\n]+')) {
+        $name = $part.Trim()
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        if ($seen.Add($name)) { [void]$names.Add($name) }
+    }
+    return @($names.ToArray())
+}
+
+function Get-MatchingDeltaMetadataTypes {
+    param(
+        [string]$PackageXml,
+        [string]$DestructiveXml,
+        [string[]]$TypeNames
+    )
+    $matched = New-Object System.Collections.Generic.List[string]
+    if (-not $TypeNames -or $TypeNames.Count -eq 0) { return @() }
+    $combined = ''
+    foreach ($manifestPath in @($PackageXml, $DestructiveXml)) {
+        if (-not [string]::IsNullOrWhiteSpace($manifestPath) -and (Test-Path -LiteralPath $manifestPath)) {
+            $combined += "`n" + [IO.File]::ReadAllText($manifestPath)
+        }
+    }
+    foreach ($typeName in $TypeNames) {
+        $pattern = '<name>\s*' + [regex]::Escape($typeName) + '\s*</name>'
+        if ($combined -match $pattern) { [void]$matched.Add($typeName) }
+    }
+    return @($matched.ToArray())
+}
+
+function Resolve-EffectiveTestLevel {
+    param(
+        [string]$SelectedTestLevel,
+        [string]$OrgType,
+        [string]$TriggerTypesRaw,
+        [string]$PackageXml,
+        [string]$DestructiveXml
+    )
+    if ([string]::IsNullOrWhiteSpace($SelectedTestLevel)) { $SelectedTestLevel = 'NoTestRun' }
+    $triggers = @(Get-TestTriggerMetadataTypes -Raw $TriggerTypesRaw)
+    if ($triggers.Count -eq 0) {
+        return [pscustomobject]@{
+            TestLevel = $SelectedTestLevel
+            Reason    = 'No metadata types are listed, so the selected test level is used for every delta.'
+        }
+    }
+    $isProduction = -not [string]::IsNullOrWhiteSpace($OrgType) -and $OrgType.Trim().ToLowerInvariant() -eq 'production'
+    if ($isProduction) {
+        return [pscustomobject]@{
+            TestLevel = $SelectedTestLevel
+            Reason    = "Production org: test level $SelectedTestLevel runs for every delta."
+        }
+    }
+    $matched = @(Get-MatchingDeltaMetadataTypes -PackageXml $PackageXml -DestructiveXml $DestructiveXml -TypeNames $triggers)
+    if ($matched.Count -gt 0) {
+        $found = $matched -join ', '
+        return [pscustomobject]@{
+            TestLevel = $SelectedTestLevel
+            Reason    = "Delta contains $found. Test level $SelectedTestLevel runs."
+        }
+    }
+    $listed = $triggers -join ', '
+    return [pscustomobject]@{
+        TestLevel = 'NoTestRun'
+        Reason    = "Delta does not contain $listed. Test level NoTestRun is used instead of $SelectedTestLevel."
+    }
 }
 
 function Add-DeployTestLevelArgs {
@@ -1210,7 +1278,6 @@ $toRef = Get-TaskInput -Name 'deltaToRef'
 if ([string]::IsNullOrWhiteSpace($fromRef)) { $fromRef = 'HEAD~1' }
 if ([string]::IsNullOrWhiteSpace($toRef)) { $toRef = 'HEAD' }
 
-$ignoreInput = Get-TaskInput -Name 'ignoreFile'
 $targetBranch = Get-TaskInput -Name 'targetBranch'
 if ([string]::IsNullOrWhiteSpace($targetBranch)) { $targetBranch = 'develop' }
 
@@ -1220,6 +1287,8 @@ $validateSpecifiedTests = Get-TaskInput -Name 'validateSpecifiedTests'
 $deployTestLevel = Get-TaskInput -Name 'deployTestLevel'
 if ([string]::IsNullOrWhiteSpace($deployTestLevel)) { $deployTestLevel = 'NoTestRun' }
 $deploySpecifiedTests = Get-TaskInput -Name 'deploySpecifiedTests'
+$testTriggerMetadataTypes = Get-TaskInput -Name 'testTriggerMetadataTypes'
+if ($null -eq $testTriggerMetadataTypes) { $testTriggerMetadataTypes = 'ApexClass,ValidationRule,Flow' }
 $codeCoverageRaw = Get-TaskInput -Name 'codeCoveragePercent'
 $minimumCoverage = 75
 if (-not [string]::IsNullOrWhiteSpace($codeCoverageRaw)) {
@@ -1329,11 +1398,11 @@ if ($runAnalyzer -and ($resolved -eq 'validate')) {
 
 Connect-SfOrg -AuthMethod $authMethod -Alias $alias -Username $username -ClientId $clientId -InstanceUrl $instanceUrl -OrgType $orgType -JwtKeyPath $jwtPath -AuthUrlFile $sfdxAuthUrlFile -AuthUrlValue $sfdxAuthUrl -SourcesRoot $root
 
-$ignoreResolved = Resolve-IgnoreFileArg -SourcesRoot $root -IgnoreFileInput $ignoreInput
+$forceIgnore = Resolve-ForceIgnoreFile -SourcesRoot $root
 
 $stepError = $null
 try {
-    Invoke-SgdDelta -SourcesRoot $root -FromRef $fromRef -ToRef $toRef -IgnoreFile $ignoreResolved
+    Invoke-SgdDelta -SourcesRoot $root -FromRef $fromRef -ToRef $toRef -ForceIgnoreFile $forceIgnore
     Copy-DeltaArtifacts -SourcesRoot $root
 
     $pkgXml = Join-Path $root 'package/package.xml'
@@ -1362,12 +1431,16 @@ try {
         Write-StepBanner "No components remain after Flow version expansion. Nothing to $resolved."
     }
     elseif ($resolved -eq 'validate') {
-        Write-Host "Validate test level: $validateTestLevel | wait=$deployWaitTime | ignoreWarnings=$ignoreWarnings"
-        Invoke-SfOrgDeploy -ActionName 'Validation' -Alias $alias -PackageXml $pkgXml -DestructiveXml $destXml -TestLevel $validateTestLevel -SpecifiedTests $validateSpecifiedTests -WaitMinutes $deployWaitTime -IgnoreWarnings $ignoreWarnings -IgnoreConflicts $false -DryRun $true -MinimumCoverage $minimumCoverage
+        $effectiveTests = Resolve-EffectiveTestLevel -SelectedTestLevel $validateTestLevel -OrgType $orgType -TriggerTypesRaw $testTriggerMetadataTypes -PackageXml $pkgXml -DestructiveXml $destXml
+        Write-Host "Validate test level: $($effectiveTests.TestLevel) | wait=$deployWaitTime | ignoreWarnings=$ignoreWarnings"
+        Write-Host $effectiveTests.Reason
+        Invoke-SfOrgDeploy -ActionName 'Validation' -Alias $alias -PackageXml $pkgXml -DestructiveXml $destXml -TestLevel $effectiveTests.TestLevel -SpecifiedTests $validateSpecifiedTests -WaitMinutes $deployWaitTime -IgnoreWarnings $ignoreWarnings -IgnoreConflicts $false -DryRun $true -MinimumCoverage $minimumCoverage
     }
     elseif ($resolved -eq 'deploy') {
-        Write-Host "Deploy test level: $deployTestLevel | wait=$deployWaitTime | ignoreWarnings=$ignoreWarnings | ignoreConflicts=$ignoreConflicts"
-        Invoke-SfOrgDeploy -ActionName 'Deployment' -Alias $alias -PackageXml $pkgXml -DestructiveXml $destXml -TestLevel $deployTestLevel -SpecifiedTests $deploySpecifiedTests -WaitMinutes $deployWaitTime -IgnoreWarnings $ignoreWarnings -IgnoreConflicts $ignoreConflicts -DryRun $false -MinimumCoverage $minimumCoverage
+        $effectiveTests = Resolve-EffectiveTestLevel -SelectedTestLevel $deployTestLevel -OrgType $orgType -TriggerTypesRaw $testTriggerMetadataTypes -PackageXml $pkgXml -DestructiveXml $destXml
+        Write-Host "Deploy test level: $($effectiveTests.TestLevel) | wait=$deployWaitTime | ignoreWarnings=$ignoreWarnings | ignoreConflicts=$ignoreConflicts"
+        Write-Host $effectiveTests.Reason
+        Invoke-SfOrgDeploy -ActionName 'Deployment' -Alias $alias -PackageXml $pkgXml -DestructiveXml $destXml -TestLevel $effectiveTests.TestLevel -SpecifiedTests $deploySpecifiedTests -WaitMinutes $deployWaitTime -IgnoreWarnings $ignoreWarnings -IgnoreConflicts $ignoreConflicts -DryRun $false -MinimumCoverage $minimumCoverage
     }
 }
 catch {

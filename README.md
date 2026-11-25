@@ -1,6 +1,6 @@
 # Salesforce Delta Pipeline
 
-`SfOrgValidateDeploy` validates or deploys a Salesforce metadata delta. Install extension **1.0.7** (publisher `GouravPragvamsaPwC`) from the `vsix` folder. The task name in YAML is `SfOrgValidateDeploy@1`.
+`SfOrgValidateDeploy` validates or deploys a Salesforce metadata delta. Install extension **1.0.8** (publisher `GouravPragvamsaPwC`) from the `vsix` folder. The task name in YAML is `SfOrgValidateDeploy@1`.
 
 How to install it in Azure DevOps, store the JWT key, and create the pipeline: [Set up the pipeline in Azure DevOps](docs/azure-devops-setup.md).
 
@@ -12,10 +12,10 @@ The pipeline that sets every input is [pipelines/example-azure-pipelines.yml](pi
 2. Installs the latest stable Salesforce CLI unless you pin a version or skip installation.
 3. Installs `sfdx-git-delta`, and installs Code Analyzer when that option is on for a validation run.
 4. Downloads the JWT or Auth URL secure file selected on the task.
-5. Builds the delta between `deltaFromRef` and `deltaToRef` (default `HEAD~1`..`HEAD`), then prints the full contents of `package/package.xml` and `destructiveChanges/destructiveChanges.xml` in the log under the **Delta package generated.** banner.
+5. Builds the delta between `deltaFromRef` and `deltaToRef` (default `HEAD~1`..`HEAD`). Paths listed in the repository `.forceignore` are excluded from that delta. The log then prints the full contents of `package/package.xml` and `destructiveChanges/destructiveChanges.xml` under the **Delta package generated.** banner.
 6. On validation only, optionally scans the delta with Code Analyzer.
 7. Expands Flow deletions to every flow version that exists in the target org (see [Deleting flows](#deleting-flows)).
-8. Validates (`--dry-run`) or deploys `package/package.xml`, including destructive changes when the delta produced them.
+8. Validates (`--dry-run`) or deploys `package/package.xml`, including destructive changes when the delta produced them. On a sandbox, the selected Apex test level runs only when the delta contains a metadata type you listed (default `ApexClass`, `ValidationRule`, `Flow`). A production org runs that test level for every delta.
 9. Publishes the delta package and Code Analyzer report even when validation, deployment, or the scan fails.
 10. Writes a one-sentence status banner after each step. Validation and deployment each report succeeded, failed, or canceled, and list rejected components.
 
@@ -51,12 +51,13 @@ powershell -NoProfile -File tests/Test-EndToEnd.ps1 -BaselineRef <git ref>
 
 ## Release notes
 
+- **1.0.8**: runs the selected Apex tests on a sandbox only when the delta contains a listed metadata type (`ApexClass`, `ValidationRule`, and `Flow` by default). Production runs that test level for every delta. sfdx-git-delta uses the repository `.forceignore`, so the separate `ignoreFile` input is removed. Pipeline runs are named `Validate_develop_20251015.1` or `Deploy_develop_20251015.1`.
 - **1.0.7**: prints `package.xml` and `destructiveChanges.xml` in the log, and expands Flow deletions to every version.
 - **1.0.6**: downloads the JWT or Auth URL secure file inside the task, reports validation and deployment status, and checks per-class Apex coverage.
 
 ## Set up a pipeline
 
-1. Install **1.0.7** in **Organization settings → Extensions**.
+1. Install **1.0.8** in **Organization settings → Extensions**.
 2. Create a variable group, for example `QA-Org`, with `alias`, `client_id`, and `username`.
 3. Upload the unencrypted PEM private key, or an Auth URL file, under **Pipelines → Library → Secure files**, and authorize the pipeline to use it.
 4. Add the YAML from [pipelines/example-azure-pipelines.yml](pipelines/example-azure-pipelines.yml). Set `targetBranch`, the variable group, and `jwtKeySecureFile` to your secure file name.
@@ -75,7 +76,7 @@ Required for the default JWT pipeline: `operationMode`, `alias`, `authMethod`, `
 | `operationMode` | Yes | `auto` | `auto`, `validate`, or `deploy`. |
 | `alias` | Yes | `$(alias)` | Salesforce CLI org alias used after login and as `--target-org`. |
 | `authMethod` | Yes | `jwt` | `jwt` or `authUrl`. |
-| `orgType` | Yes for JWT | `sandbox` | `sandbox` or `production`. Selects the login host when `instance_url` is blank. |
+| `orgType` | Yes | `sandbox` | `sandbox` or `production`. For JWT, selects the login host when `instance_url` is blank. Production always runs the selected Apex tests. |
 | `client_id` | Yes for JWT | `$(client_id)` | Connected app consumer key. |
 | `username` | Yes for JWT | `$(username)` | Salesforce username for the JWT user. |
 | `instance_url` | No | empty | Optional `--instance-url`, such as a My Domain URL. |
@@ -89,12 +90,12 @@ Required for the default JWT pipeline: `operationMode`, `alias`, `authMethod`, `
 | `skipInstallSfCli` | No | `false` | Skip CLI install when `sf` is already on the agent. |
 | `deltaFromRef` | No | `HEAD~1` | Git ref for `sfdx-git-delta --from`. |
 | `deltaToRef` | No | `HEAD` | Git ref for `--to`. |
-| `ignoreFile` | No | empty | Optional ignore file. When blank, `ignorefile` or `.sgdignore` in the repo root is used if present. |
 | `targetBranch` | Yes for `auto` | `develop` | Branch that pull requests validate against and that post-merge builds deploy. |
-| `validateTestLevel` | Yes | `NoTestRun` | `NoTestRun`, `RunRelevantTests`, `RunLocalTests`, `RunAllTestsInOrg`, or `RunSpecifiedTests`. |
+| `validateTestLevel` | Yes | `NoTestRun` | `NoTestRun`, `RunRelevantTests`, `RunLocalTests`, `RunAllTestsInOrg`, or `RunSpecifiedTests`. On a sandbox this runs only when the delta contains a type in `testTriggerMetadataTypes`. |
 | `validateSpecifiedTests` | When validate level is `RunSpecifiedTests` | empty | Comma-separated Apex test class names. |
-| `deployTestLevel` | Yes | `NoTestRun` | Same five values as the validate level. |
+| `deployTestLevel` | Yes | `NoTestRun` | Same five values as the validate level. The sandbox metadata-type gate applies here too. |
 | `deploySpecifiedTests` | When deploy level is `RunSpecifiedTests` | empty | Comma-separated Apex test class names. |
+| `testTriggerMetadataTypes` | No | `ApexClass,ValidationRule,Flow` | Comma or line separated metadata types. When one of these is in `package.xml` or `destructiveChanges.xml`, the selected test level runs. Otherwise a sandbox uses `NoTestRun`. Production ignores this list. Leave blank to always use the selected test level. |
 | `codeCoveragePercent` | No | empty, which means 75 | Whole number from 0 to 100. Every Apex class in the test run must meet it. Skipped for `NoTestRun`. |
 | `deployWaitTime` | No | `120` | Minutes passed to `sf project deploy start --wait`. |
 | `ignoreWarnings` | No | `false` | Add `--ignore-warnings` on validate and deploy. |

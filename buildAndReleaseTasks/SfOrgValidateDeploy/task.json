@@ -15,7 +15,7 @@
   "version": {
     "Major": 1,
     "Minor": 0,
-    "Patch": 7
+    "Patch": 8
   },
   "minimumAgentVersion": "4.248.0",
   "instanceNameFormat": "Salesforce Org Validate & Deploy (Delta)",
@@ -93,12 +93,11 @@
       "defaultValue": "sandbox",
       "required": true,
       "groupName": "auth",
-      "visibleRule": "authMethod = jwt",
       "options": {
         "sandbox": "sandbox — uses https://test.salesforce.com unless Instance URL is set",
         "production": "production — uses https://login.salesforce.com unless Instance URL is set"
       },
-      "helpMarkDown": "Same idea as Tiago’s production/sandbox selector. Used for JWT `--instance-url` when Instance URL is blank."
+      "helpMarkDown": "sandbox or production. For JWT, selects the login host when Instance URL is blank. A production org always runs the selected Apex tests, even when the delta does not contain the metadata types that otherwise trigger tests."
     },
     {
       "name": "client_id",
@@ -216,14 +215,6 @@
       "groupName": "delta"
     },
     {
-      "name": "ignoreFile",
-      "type": "string",
-      "label": "sfdx-git-delta ignore file",
-      "required": false,
-      "groupName": "delta",
-      "helpMarkDown": "Optional path to ignore file; if blank and `ignorefile` exists in repo root, it is used."
-    },
-    {
       "name": "targetBranch",
       "type": "string",
       "label": "Target branch (integration branch)",
@@ -244,7 +235,7 @@
         "RunAllTestsInOrg": "RunAllTestsInOrg — all tests in the org",
         "RunSpecifiedTests": "RunSpecifiedTests — only the classes listed below"
       },
-      "helpMarkDown": "Used when the task runs **validation** (dry-run)."
+      "helpMarkDown": "Used when the task runs **validation** (dry-run). On a sandbox this level runs only when the delta contains a metadata type listed under **Metadata types that run the selected tests**. On production it always runs."
     },
     {
       "name": "validateSpecifiedTests",
@@ -269,7 +260,7 @@
         "RunAllTestsInOrg": "RunAllTestsInOrg — all tests in the org",
         "RunSpecifiedTests": "RunSpecifiedTests — only the classes listed below"
       },
-      "helpMarkDown": "Used when the task runs **deployment**."
+      "helpMarkDown": "Used when the task runs **deployment**. On a sandbox this level runs only when the delta contains a metadata type listed under **Metadata types that run the selected tests**. On production it always runs."
     },
     {
       "name": "deploySpecifiedTests",
@@ -279,6 +270,19 @@
       "groupName": "tests",
       "visibleRule": "deployTestLevel = RunSpecifiedTests",
       "helpMarkDown": "Comma-separated Apex test class names for deployment."
+    },
+    {
+      "name": "testTriggerMetadataTypes",
+      "type": "multiLine",
+      "label": "Metadata types that run the selected tests",
+      "defaultValue": "ApexClass,ValidationRule,Flow",
+      "required": false,
+      "groupName": "tests",
+      "properties": {
+        "rows": "3",
+        "resizable": "true"
+      },
+      "helpMarkDown": "Metadata type names, separated by commas or new lines. Same types the Team Builder Certinia validate script checks: `ApexClass`, `ValidationRule`, and `Flow`. On a sandbox, the selected Apex test level runs only when `package.xml` or `destructiveChanges.xml` contains one of these types. Otherwise the task uses `NoTestRun`. On a **production** org (`orgType` = production) the selected test level always runs, whatever is in the delta. Leave this blank to always use the selected test level."
     },
     {
       "name": "codeCoveragePercent",

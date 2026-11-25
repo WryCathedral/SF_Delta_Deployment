@@ -18,7 +18,8 @@ if ($parseErrors.Count -gt 0) {
 $wanted = @(
     'ConvertFrom-SfJsonText', 'Get-JsonProperty', 'Test-ManifestHasTypes', 'Write-ManifestContents',
     'Show-DeltaManifests', 'Get-UnversionedFlowMembers', 'Get-OrgFlowVersions',
-    'Expand-FlowDestructiveVersions', 'Copy-ExpandedDestructiveArtifact'
+    'Expand-FlowDestructiveVersions', 'Copy-ExpandedDestructiveArtifact', 'Resolve-ForceIgnoreFile',
+    'Get-TestTriggerMetadataTypes', 'Get-MatchingDeltaMetadataTypes', 'Resolve-EffectiveTestLevel'
 )
 $functions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
 foreach ($name in $wanted) {
@@ -236,6 +237,41 @@ try {
     $p = New-TestFile 'd18.xml' '<Package/>'
     Copy-ExpandedDestructiveArtifact -SourcesRoot $root -Path $p
     Assert-That 'artifact file written' (@(Get-ChildItem (Join-Path $root 'artifacts') -Filter 'destructiveChanges_flow-versions_*.xml').Count -eq 1)
+
+    Write-Host 'Delta test level gate'
+
+    Write-Host '19. listed types are split, trimmed, and de-duplicated'
+    $types = @(Get-TestTriggerMetadataTypes -Raw " ApexClass, ValidationRule`nFlow,ApexClass ")
+    Assert-That 'three unique types' (($types -join ',') -eq 'ApexClass,ValidationRule,Flow') "got $($types -join ',')"
+    Assert-That 'blank input is an empty list' (@(Get-TestTriggerMetadataTypes -Raw '  ').Count -eq 0)
+
+    Write-Host '20. sandbox runs the selected tests only when a listed type is in the delta'
+    $pkg = New-TestFile 'pkg-custom.xml' '<Package><types><members>Account</members><name>CustomObject</name></types></Package>'
+    $dest = New-TestFile 'dest-flow.xml' '<Package><types><members>Account_Flow</members><name>Flow</name></types></Package>'
+    $gate = Resolve-EffectiveTestLevel -SelectedTestLevel 'RunSpecifiedTests' -OrgType 'sandbox' -TriggerTypesRaw 'ApexClass,ValidationRule,Flow' -PackageXml $pkg -DestructiveXml $dest
+    Assert-That 'Flow in destructive changes keeps RunSpecifiedTests' ($gate.TestLevel -eq 'RunSpecifiedTests') $gate.Reason
+    $onlyCustom = Resolve-EffectiveTestLevel -SelectedTestLevel 'RunLocalTests' -OrgType 'sandbox' -TriggerTypesRaw 'ApexClass, ValidationRule, Flow' -PackageXml $pkg -DestructiveXml ''
+    Assert-That 'CustomObject alone becomes NoTestRun' ($onlyCustom.TestLevel -eq 'NoTestRun') $onlyCustom.Reason
+    $apexPkg = New-TestFile 'pkg-apex.xml' '<Package><types><members>MyClass</members><name>ApexClass</name></types></Package>'
+    $apexGate = Resolve-EffectiveTestLevel -SelectedTestLevel 'RunLocalTests' -OrgType 'sandbox' -TriggerTypesRaw "ApexClass`nValidationRule" -PackageXml $apexPkg -DestructiveXml $dest
+    Assert-That 'ApexClass in package.xml keeps RunLocalTests' ($apexGate.TestLevel -eq 'RunLocalTests') $apexGate.Reason
+
+    Write-Host '21. production runs the selected tests even when the delta has none of the listed types'
+    $prod = Resolve-EffectiveTestLevel -SelectedTestLevel 'RunLocalTests' -OrgType 'Production' -TriggerTypesRaw 'ApexClass,ValidationRule,Flow' -PackageXml $pkg -DestructiveXml ''
+    Assert-That 'production keeps RunLocalTests' ($prod.TestLevel -eq 'RunLocalTests') $prod.Reason
+    Assert-That 'reason names production' ($prod.Reason -match 'Production org')
+
+    Write-Host '22. .forceignore in the repository root is the sfdx-git-delta ignore file'
+    $forceIgnore = Join-Path $root '.forceignore'
+    [IO.File]::WriteAllText($forceIgnore, "**/__tests__/**`n")
+    Assert-That 'root .forceignore is selected' ((Resolve-ForceIgnoreFile -SourcesRoot $root) -eq $forceIgnore)
+    $emptyRoot = Join-Path $work 'no-forceignore'
+    New-Item -ItemType Directory -Force -Path $emptyRoot | Out-Null
+    Assert-That 'missing .forceignore returns null' ($null -eq (Resolve-ForceIgnoreFile -SourcesRoot $emptyRoot))
+
+    Write-Host '23. an empty type list always uses the selected test level'
+    $open = Resolve-EffectiveTestLevel -SelectedTestLevel 'RunRelevantTests' -OrgType 'sandbox' -TriggerTypesRaw '' -PackageXml $pkg -DestructiveXml ''
+    Assert-That 'empty list keeps RunRelevantTests' ($open.TestLevel -eq 'RunRelevantTests') $open.Reason
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

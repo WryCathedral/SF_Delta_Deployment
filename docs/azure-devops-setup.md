@@ -1,6 +1,6 @@
 # Set up the Salesforce Delta Pipeline in Azure DevOps
 
-This guide installs **Salesforce Delta Pipeline** `1.0.7` and wires `SfOrgValidateDeploy@1` into an Azure DevOps YAML pipeline. The task builds a metadata delta with `sfdx-git-delta` (`HEAD~1` to `HEAD` by default), logs in with JWT or an SFDX Auth URL, then validates or deploys that delta.
+This guide installs **Salesforce Delta Pipeline** `1.0.8` and wires `SfOrgValidateDeploy@1` into an Azure DevOps YAML pipeline. The task builds a metadata delta with `sfdx-git-delta` (`HEAD~1` to `HEAD` by default), logs in with JWT or an SFDX Auth URL, then validates or deploys that delta.
 
 The annotated pipeline with every task input is [`pipelines/example-azure-pipelines.yml`](../pipelines/example-azure-pipelines.yml).
 
@@ -26,8 +26,8 @@ Code Analyzer, when enabled, runs only on validation and only on the delta sourc
 ## 1. Install the extension
 
 1. In Azure DevOps, open **Organization settings → Extensions**.
-2. Install **Salesforce Delta Pipeline** version **1.0.7** (publisher `GouravPragvamsaPwC`, extension id `sf-delta-pipeline-extension`).
-3. If you are installing from a file, upload `vsix/GouravPragvamsaPwC.sf-delta-pipeline-extension-1.0.7.vsix` and share it with the organization.
+2. Install **Salesforce Delta Pipeline** version **1.0.8** (publisher `GouravPragvamsaPwC`, extension id `sf-delta-pipeline-extension`).
+3. If you are installing from a file, upload `vsix/GouravPragvamsaPwC.sf-delta-pipeline-extension-1.0.8.vsix` and share it with the organization.
 4. Confirm the task **Salesforce Org Validate & Deploy (Delta)** appears when you edit a pipeline. The YAML name is `SfOrgValidateDeploy@1`.
 
 The task does not create stages or jobs. Put those in the YAML around this one task.
@@ -61,7 +61,7 @@ Set `instance_url` when the org uses a My Domain URL that should be passed to `s
 2. Put that single line in a text file, for example `qa-org-auth-url.txt`.
 3. Upload that file as a secure file and set `authMethod: authUrl` and `sfdxAuthUrlSecureFile` to the file name.
 
-You can bind the URL to the secret input `sfdx_auth_url` instead of a file. Prefer the secure file. `orgType`, `client_id`, `username`, and the JWT key inputs are not used in this mode.
+You can bind the URL to the secret input `sfdx_auth_url` instead of a file. Prefer the secure file. `client_id`, `username`, and the JWT key inputs are not used in this mode. Still set `orgType` to `production` when the Auth URL belongs to production, because that is what decides whether the selected Apex tests run for every delta.
 
 ## 3. Store variables and the key
 
@@ -107,6 +107,8 @@ Do not commit the private key or the Auth URL into the repository.
 3. Point the pipeline at that YAML file and save it.
 4. Authorize the variable group and the secure file if Azure DevOps prompts on the first run.
 
+The example names each run `Validate_<branch>_<yyyyMMdd>.<rev>` for a pull request and `Deploy_<branch>_<yyyyMMdd>.<rev>` after a merge to `develop`. A pull request into `develop` on 15 October 2025 is `Validate_develop_20251015.1`. A later deploy of that merge is `Deploy_develop_20251015.1`. Changes that only touch `README.md` or `Infrastructure` do not start the pipeline.
+
 The example sets every input. Required values for the default JWT + `auto` path are:
 
 | Input | Why it is required |
@@ -114,7 +116,7 @@ The example sets every input. Required values for the default JWT + `auto` path 
 | `operationMode` | `auto`, `validate`, or `deploy`. |
 | `alias` | Org alias passed to `--target-org`. |
 | `authMethod` | `jwt` or `authUrl`. |
-| `orgType` | Required for JWT. `sandbox` or `production`. |
+| `orgType` | `sandbox` or `production`. Also selects whether the selected Apex tests run for every delta. |
 | `client_id` | Connected app consumer key. Required for JWT. |
 | `username` | JWT username. Required for JWT. |
 | `jwtKeySecureFile` | Secure file name of the PEM private key. Required for JWT unless `jwt_token_path` or `jwt_key_file` already points at the key. |
@@ -144,7 +146,7 @@ Recommended checkout, because the task runs `git fetch --unshallow` when `HEAD~1
 
 ## 5. Inputs
 
-Defaults match `buildAndReleaseTasks/SfOrgValidateDeploy/task.json` for extension `1.0.7`.
+Defaults match `buildAndReleaseTasks/SfOrgValidateDeploy/task.json` for extension `1.0.8`.
 
 ### Operation
 
@@ -161,7 +163,7 @@ Defaults match `buildAndReleaseTasks/SfOrgValidateDeploy/task.json` for extensio
 |---|---|---|---|
 | `alias` | Yes | `$(alias)` | Salesforce CLI alias used after login and as `--target-org`. |
 | `authMethod` | Yes | `jwt` | `jwt` or `authUrl`. |
-| `orgType` | Yes for JWT | `sandbox` | `sandbox` or `production`. Ignored when Instance URL is set. |
+| `orgType` | Yes | `sandbox` | `sandbox` or `production`. For JWT, selects the login host when Instance URL is blank. `production` runs the selected Apex tests for every delta. |
 | `client_id` | Yes for JWT | `$(client_id)` | Connected app consumer key. |
 | `username` | Yes for JWT | `$(username)` | Username of the JWT integration user. |
 | `instance_url` | No | empty | Optional `--instance-url`. Example: `https://mydomain--qa.sandbox.my.salesforce.com`. |
@@ -182,7 +184,8 @@ JWT path order: an existing `jwt_token_path`, then `jwtKeySecureFile`, then `jwt
 | `skipInstallSfCli` | No | `false` | `true` skips installation. `sf` must already be on `PATH`. |
 | `deltaFromRef` | No | `HEAD~1` | Git ref passed to `sf sgd source delta --from`. |
 | `deltaToRef` | No | `HEAD` | Git ref passed to `--to`. |
-| `ignoreFile` | No | empty | Optional sfdx-git-delta ignore file. When blank, the task uses `ignorefile` or `.sgdignore` in the repo root if one of those files exists. |
+
+The delta command passes the repository `.forceignore` to sfdx-git-delta as `--ignore-file`. Keep the paths you want out of the delta in that file. There is no separate ignore-file input. If `.forceignore` is missing, the task warns and the delta includes every changed metadata file.
 
 The delta command writes `package/package.xml` and, when there are deletions, `destructiveChanges/destructiveChanges.xml`. Both `ignoredestructive` and `includedestructive` handling is enabled. The task copies those manifests into `artifacts/` before publish. If `package/package.xml` is missing after the delta, the task fails.
 
@@ -224,9 +227,12 @@ This is the same approach as `version-flow-destructive.js` in the LSCCRM `.azure
 | `validateSpecifiedTests` | When validate level is `RunSpecifiedTests` | empty | Comma, semicolon, or whitespace separated Apex test class names. |
 | `deployTestLevel` | Yes | `NoTestRun` | Same five values. Used on deployment. |
 | `deploySpecifiedTests` | When deploy level is `RunSpecifiedTests` | empty | Same format as the validate list. |
+| `testTriggerMetadataTypes` | No | `ApexClass,ValidationRule,Flow` | Comma or line separated metadata type names. On a sandbox the selected test level runs only when `package.xml` or `destructiveChanges.xml` contains one of these types. Otherwise the task uses `NoTestRun`. `orgType: production` always uses the selected level. Leave blank to skip this gate. |
 | `codeCoveragePercent` | No | empty, which means 75 | Whole number from 0 to 100. Each Apex class in the test run must be at or above it. Skipped for `NoTestRun`. |
 
-Production deploys that include Apex still have to satisfy Salesforce's own test-level rules. `NoTestRun` will be rejected by the org for those deploys. Use `RunLocalTests` or another level that runs tests when deploying Apex to production.
+This follows the Team Builder Certinia validate script, which runs tests when the delta contains `ApexClass`, `ValidationRule`, or `Flow`, and always runs tests for production. The test level itself is still the one you select on the task.
+
+Production deploys that include Apex still have to satisfy Salesforce's own test-level rules. `NoTestRun` will be rejected by the org for those deploys. Use `RunLocalTests` or another level that runs tests when deploying Apex to production. Set `orgType` to `production` so that selected level is not replaced with `NoTestRun` when the delta has no listed type.
 
 ### Deploy options
 
@@ -285,7 +291,7 @@ Rejected components are listed in the log as `##[error]` lines from the deploy r
 | RunSpecifiedTests was selected but no test class names were provided | Set `validateSpecifiedTests` or `deploySpecifiedTests`. |
 | PMD ruleset file not found | Set `pmdRulesetPath` to a file that exists in the checkout. |
 | `Flow version query failed` | The Tooling API query for flow versions failed. Check that the org login worked, the user can query `Flow` through the Tooling API, and the alias points at the right org. The log above the error shows the CLI output. |
-| `insufficient access rights on cross-reference id` on a Flow delete | The deployment ran a delete that was not versioned. Confirm extension 1.0.7 or later is installed and that the log shows `Flow deletions: ...` lines. |
+| `insufficient access rights on cross-reference id` on a Flow delete | The deployment ran a delete that was not versioned. Confirm extension 1.0.8 or later is installed and that the log shows `Flow deletions: ...` lines. |
 | `No components remain after Flow version expansion` | Not an error. Every deleted flow is already gone from the org and there is nothing else to send. |
 | Job canceled around 60 minutes | Increase `timeoutInMinutes` so it is greater than `deployWaitTime`. |
 | Coverage is below the required percent | Raise test coverage, or set `codeCoveragePercent` to the threshold you actually want. `NoTestRun` skips this check. |

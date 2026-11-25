@@ -1,6 +1,12 @@
-# PR validation + post-merge deploy for SfOrgValidateDeploy@1 (extension 1.0.7).
+#################################################################################################################################
+# Pipeline Name : Validate and Deploy to QA sandbox.
+# Functionality : Validate and deploy delta to the QA sandbox.
+#                 Code Analyzer stays off unless runCodeAnalyzer is true.
+# Trigger       : Create Pull Request with Develop as target branch, Commit changes in the Feature Branch and Merge Pull Request.
+#################################################################################################################################
 #
 # Setup: docs/azure-devops-setup.md
+# Task: SfOrgValidateDeploy@1 (extension 1.0.8)
 #
 # Required for this JWT + auto example:
 #   operationMode, alias, authMethod, orgType, client_id, username,
@@ -16,21 +22,60 @@
 #   - pmdRulesetPath when runCodeAnalyzer and useCustomPmdRuleset are both true
 #
 # auto: a PR that targets targetBranch validates; a non-PR build on that branch deploys.
+# On a sandbox, the selected Apex tests run only when the delta contains a type in
+# testTriggerMetadataTypes. orgType production runs that test level for every delta.
 # Code Analyzer runs only on validation. The task publishes artifacts even when
 # validation, deployment, or the scan fails. A task cannot add stages or jobs.
 
+## triggers for pipeline
 trigger:
   branches:
     include:
-      - develop
+      - refs/heads/develop
+
+## Exclude changes for the files and folders mentioned under paths
+  paths:
+    exclude:
+      - README.md
+      - /Infrastructure
 
 pr:
   branches:
     include:
-      - develop
+      - refs/heads/develop
+  paths:
+    exclude:
+      - README.md
+      - /Infrastructure
 
+## build/pipeline run naming format (Validate or Deploy_Source Branch Name_$(Date:yyyyMMdd)$(Rev:.r))
 variables:
   - group: QA-Org
+  - name: runLabel
+    ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      value: Validate
+    ${{ if and(ne(variables['Build.Reason'], 'PullRequest'), eq(variables['Build.SourceBranchName'], 'develop')) }}:
+      value: Deploy
+
+  # Determine which branch name to display
+  - name: branchDisplay
+    ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+      value: $[ replace(variables['System.PullRequest.TargetBranch'], 'refs/heads/', '') ]
+    ${{ if ne(variables['Build.Reason'], 'PullRequest') }}:
+      value: $[ replace(variables['Build.SourceBranch'], 'refs/heads/', '') ]
+
+  # Determine the datetime of when the pipeline is running
+  - name: BuildDate
+    value: $[ format('{0:yyyyMMdd}', pipeline.startTime) ]
+
+# ===============================
+# Build name
+# ===============================
+# Name format:
+# Validate_develop_20251015.1  (for PR validation)
+# Deploy_develop_20251015.1    (for post-merge deploy)
+
+name: '$(runLabel)_$(branchDisplay)_$(BuildDate)$(Rev:.r)'
 
 pool:
   vmImage: ubuntu-latest
@@ -73,13 +118,16 @@ jobs:
           skipInstallSfCli: false
           deltaFromRef: HEAD~1
           deltaToRef: HEAD
-          ignoreFile: ''
+          # Paths in the repository .forceignore are passed to sfdx-git-delta. No separate ignore file.
 
           # Apex tests
+          # Sandbox: the selected level runs only when the delta contains one of these types.
+          # Production (orgType: production): the selected level runs for every delta.
           validateTestLevel: NoTestRun
           # validateSpecifiedTests: MyClassTest,MyOtherTest
           deployTestLevel: NoTestRun
           # deploySpecifiedTests: MyClassTest,MyOtherTest
+          testTriggerMetadataTypes: ApexClass,ValidationRule,Flow
           codeCoveragePercent: ''
 
           # Deploy / validate options
